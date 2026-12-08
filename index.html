@@ -110,7 +110,25 @@ td:not(:first-child),th:not(:first-child){text-align:center}
 </div>
 <p class="hint">M · Maîtrisé (100 %) &nbsp; A · Atteint (70 %) &nbsp; I · Insuffisant (35 %) &nbsp; NT · Non traité (0 %)</p>
 <div id="ratings" class="criteria"></div>
-<div class="note"><strong id="overall">— / 20</strong><div id="progress" role="status"></div></div>
+<div class="note">
+<div class="fields">
+<label>Malus (points à retirer avant conversion sur 20)
+<input id="malus" inputmode="decimal" placeholder="Ex. 6" aria-describedby="malus-detail">
+</label>
+<label>Motif du malus
+<select id="malus-reason">
+<option value="">Choisir un motif (facultatif)</option>
+<option value="Bavardage">Bavardage</option>
+<option value="Triche">Triche</option>
+<option value="Téléphone">Téléphone</option>
+<option value="Autre">Autre</option>
+</select>
+</label>
+</div>
+<strong id="overall">— / 20</strong>
+<div id="malus-detail" class="hint" role="status"></div>
+<div id="progress" role="status"></div>
+</div>
 <table class="competency-results" aria-label="Résultats par compétence">
 <thead><tr><th>Compétence</th><th>Points</th><th>Réussite</th></tr></thead><tbody id="results"></tbody>
 </table>
@@ -138,7 +156,7 @@ const format = new Intl.NumberFormat('fr-FR', {maximumFractionDigits: 2});
 let nextLine = 0;
 const line = (question = '', competency = 'C1', points = '') => ({id: ++nextLine, question, competency, points});
 let criteria = [line('1.1', 'C1', '1'), line('1.2', 'C2', '2')];
-const blankStudent = () => ({name: '', teacher: '', ratings: {}});
+const blankStudent = () => ({name: '', teacher: '', malus: '', malusReason: '', ratings: {}});
 let students = [blankStudent()];
 let current = 0;
 
@@ -223,7 +241,7 @@ function rowOf(values) {
   for (const value of values) row.append(element('td', value));
   return row;
 }
-function calculate(items, ratings) {
+function calculate(items, ratings, malus) {
   const totals = {};
   let count = 0;
   let earned = 0;
@@ -243,10 +261,24 @@ function calculate(items, ratings) {
     earned += score;
     group.earned += score;
   }
-  return {totals, count, note: count === items.length && max > 0 ? earned / max * 20 : null};
+  const adjusted = Math.max(0, earned - malus);
+  const note = count === items.length && max > 0 && Number.isFinite(malus)
+    ? adjusted / max * 20 : null;
+  return {totals, count, earned, max, adjusted, note};
 }
 function refreshResults() {
-  const result = calculate(criteria, students[current].ratings);
+  const student = students[current];
+  const malus = student.malus.trim() === '' ? 0 : pointsOf(student.malus);
+  const validMalus = Number.isFinite(malus);
+  const result = calculate(criteria, student.ratings, malus);
+  const deduction = validMalus && malus > 0 && result.note !== null
+    ? 'Total brut ' + format.format(result.earned) + ' / ' + format.format(result.max)
+      + ' · Total après malus '
+      + format.format(result.adjusted) + ' / ' + format.format(result.max)
+    : '';
+  const message = 'Saisis un nombre positif ou zéro, par exemple 6 ou 1,5.';
+  byId('malus').setAttribute('aria-invalid', String(!validMalus));
+  byId('malus-detail').textContent = validMalus ? deduction : message;
   const overall = result.note === null ? '— / 20' : format.format(result.note) + ' / 20';
   byId('overall').textContent = overall;
   byId('progress').textContent = result.count + ' / ' + criteria.length + ' lignes renseignées';
@@ -256,8 +288,12 @@ function refreshResults() {
     return [code + ' · ' + competencies[code], (group.pending ? '—' : format.format(group.earned)) + ' / ' + max,
       group.pending ? '—' : format.format(group.earned / group.max * 100) + ' %'];
   });
+  if (validMalus && malus > 0) {
+    const label = student.malusReason ? 'Malus · ' + student.malusReason : 'Malus';
+    rows.push([label, '−' + format.format(malus), '—']);
+  }
   byId('results').replaceChildren(...rows.map(rowOf));
-  return {overall, rows};
+  return {overall, rows, deduction, validMalus};
 }
 function title() {
   return byId('subject').value.trim() || 'Évaluation de PSE';
@@ -268,6 +304,8 @@ function renderGrade() {
   refreshStudents();
   byId('student-name').value = student.name;
   byId('teacher').value = student.teacher;
+  byId('malus').value = student.malus;
+  byId('malus-reason').value = student.malusReason;
   const ratings = byId('ratings');
   ratings.replaceChildren();
   for (const item of criteria) {
@@ -325,6 +363,7 @@ function preparePrint() {
     element('p', ['PSE · Fiche individuelle', byId('group').value.trim()].filter(Boolean).join(' · ')),
     element('p', 'Élève : ' + (student.name.trim() || 'Fiche ' + (current + 1)) + ' · Correcteur : ' + (student.teacher.trim() || '—')),
     element('h3', 'Note globale · ' + result.overall),
+    ...(result.deduction ? [element('p', result.deduction)] : []),
     printTable('print-results', ['Compétence', 'Points', 'Réussite'], result.rows),
     printTable('print-questions', ['Question / correction', 'Comp.', 'Niveau', 'Points'], details),
     legend
@@ -357,7 +396,22 @@ byId('reset').onclick = () => {
   students[current] = blankStudent();
   renderGrade();
 };
-byId('print').onclick = () => { preparePrint(); window.print(); };
+byId('malus').oninput = event => {
+  students[current].malus = event.target.value;
+  refreshResults();
+};
+byId('malus-reason').onchange = event => {
+  students[current].malusReason = event.target.value;
+  refreshResults();
+};
+byId('print').onclick = () => {
+  if (!refreshResults().validMalus) {
+    byId('malus').focus();
+    return;
+  }
+  preparePrint();
+  window.print();
+};
 window.addEventListener('beforeprint', preparePrint);
 byId('export-model').onclick = () => {
   if (!validateSetup()) return;
